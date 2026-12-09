@@ -1,6 +1,8 @@
-import { test } from 'node:test';
+import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+const originalFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = originalFetch; });
 const source = await readFile(new URL('../src/main/resources/static/assets/api.js', import.meta.url), 'utf8');
 const { createApi, createOperations, ApiError } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const session = { token: 'test-token' };

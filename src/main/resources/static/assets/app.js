@@ -44,9 +44,10 @@ function logout(message = 'You have signed out.') {
   $('#product-form').reset(); $('#stock-form').reset(); $('#stock-result').textContent = '';
   sessionUi(); location.hash = 'catalog'; route(); notice(message);
 }
-function route() {
-  if (location.hash === '#main') { $('#main').focus(); return; }
+function route(event) {
+  if (event?.type === 'hashchange' && location.hash === '#main') { $('#main').focus(); return; }
   let view = location.hash.slice(1) || 'catalog';
+  if (view === 'main') view = state.view;
   if (!['catalog', 'reservations', 'orders', 'admin'].includes(view)) view = 'catalog';
   if ((['reservations', 'orders'].includes(view) && state.session?.role !== 'CUSTOMER') || (view === 'admin' && state.session?.role !== 'ADMIN')) {
     view = 'catalog'; notice('Sign in with the appropriate account to open that workspace.');
@@ -62,7 +63,7 @@ function route() {
     if (node.hash === `#${view}`) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current');
   });
   load(view);
-  heading.focus({ preventScroll: true });
+  (location.hash === '#main' ? $('#main') : heading).focus({ preventScroll: true });
 }
 function pagination(view, data) {
   const node = $(`#${view}-pages`);
@@ -123,8 +124,13 @@ function updateProduct(card, product) {
   card.querySelector('.price').textContent = amount(product.price);
   const badge = card.querySelector('.badge'); badge.textContent = product.availableQuantity > 0 ? `${product.availableQuantity} available` : 'Out of stock';
   badge.className = `badge${product.availableQuantity > 0 ? '' : ' empty'}`;
+  const input = card.querySelector('.reserve-form input');
+  if (input) input.max = String(Math.max(1, Math.min(2, product.availableQuantity)));
   const reserve = card.querySelector('.reserve-form button');
-  if (reserve) reserve.disabled = product.availableQuantity < 1;
+  if (reserve) {
+    reserve.dataset.available = String(product.availableQuantity);
+    if (!reserve.dataset.pending) reserve.disabled = product.availableQuantity < 1;
+  }
 }
 function productCard(product) {
   const card = element('article', undefined, 'product'); card.dataset.id = product.id;
@@ -135,9 +141,10 @@ function productCard(product) {
     const label = element('label', 'Quantity'); const input = element('input');
     input.type = 'number'; input.min = '1'; input.max = '2'; input.step = '1'; input.value = '1'; input.required = true;
     label.append(input); const submit = element('button', 'Reserve', 'primary'); form.append(label, submit);
-    form.addEventListener('submit', async event => { event.preventDefault(); submit.disabled = true;
+    form.addEventListener('submit', async event => { event.preventDefault();
+      submit.dataset.pending = 'true'; submit.disabled = true;
       try { await mutate('/reservations', { productId: product.id, quantity: Number(input.value) }); }
-      finally { submit.disabled = false; }
+      finally { delete submit.dataset.pending; submit.disabled = Number(submit.dataset.available) < 1; }
     }); card.append(form);
   } else if (state.session?.role === 'ADMIN') {
     card.append(button('Adjust stock', () => { $('#stock-form').elements.productId.value = product.id; location.hash = 'admin'; $('#stock-form').elements.delta.focus(); }));
@@ -148,7 +155,8 @@ function recordCard(item, view) {
   const card = element('article', undefined, 'record');
   card.dataset.id = item.id;
   card.dataset.status = item.status;
-  const top = element('div', undefined, 'record-top'); top.append(element('h3', item.productName), element('span', item.status, 'badge'));
+  const badgeClass = ['CANCELLED', 'EXPIRED'].includes(item.status) ? 'badge empty' : 'badge';
+  const top = element('div', undefined, 'record-top'); top.append(element('h3', item.productName), element('span', item.status, badgeClass));
   card.append(top, element('p', `${item.quantity} × ${amount(item.unitPrice)} · ${item.sku}`), element('p', `ID: ${item.id}`, 'muted'), element('p', `Created ${dateText(item.createdAt)}`, 'muted'));
   if (view === 'orders') card.append(element('p', `Order total: ${amount(item.totalAmount)}`));
   else if (item.status === 'PENDING') {
@@ -204,14 +212,21 @@ function tick() {
     if (!seconds) node.parentElement.querySelectorAll('button').forEach(button => { button.disabled = true; });
   });
 }
-function openAuth() { $('#auth-error').textContent = ''; $('#auth-dialog').showModal(); }
+function clearFieldErrors(form) {
+  form.querySelectorAll('.field-error').forEach(node => { node.textContent = ''; });
+  form.querySelectorAll('[aria-invalid]').forEach(node => node.removeAttribute('aria-invalid'));
+}
+function openAuth() { state.register = false; authMode(); $('#auth-dialog').showModal(); }
 function authMode() {
   $('#auth-title').textContent = state.register ? 'Create your account' : 'Sign in';
   $('#auth-submit').textContent = state.register ? 'Create account' : 'Sign in';
   $('#auth-toggle').textContent = state.register ? 'Already registered? Sign in' : 'New here? Create an account';
+  $('#auth-close').setAttribute('aria-label', state.register ? 'Close create account' : 'Close sign in');
   $('#auth-description').textContent = state.register ? 'Use a password of 12–128 characters. New accounts are customers.' : 'Your holds and orders are waiting.';
-  const password = $('#auth-form').elements.password; password.minLength = state.register ? 12 : 1;
+  const form = $('#auth-form');
+  const password = form.elements.password; password.minLength = state.register ? 12 : 1;
   password.autocomplete = state.register ? 'new-password' : 'current-password'; password.value = '';
+  clearFieldErrors(form);
   $('#auth-error').textContent = '';
 }
 $('#auth-form').addEventListener('submit', async event => {
@@ -264,7 +279,7 @@ $('#product-form').addEventListener('submit', event => adminSubmit(event, 'produ
 $('#stock-form').addEventListener('submit', event => adminSubmit(event, 'stock'));
 $('#auth-open').addEventListener('click', openAuth);
 $('#auth-close').addEventListener('click', () => $('#auth-dialog').close());
-$('#auth-dialog').addEventListener('close', () => { $('#auth-form').elements.password.value = ''; });
+$('#auth-dialog').addEventListener('close', () => { const form = $('#auth-form'); form.elements.password.value = ''; clearFieldErrors(form); });
 $('#auth-toggle').addEventListener('click', () => { state.register = !state.register; authMode(); });
 $('#logout').addEventListener('click', () => logout());
 $('#refresh').addEventListener('click', () => load('catalog'));
@@ -290,10 +305,7 @@ document.addEventListener('focusout', event => {
 document.addEventListener('input', event => {
   if (event.target.matches('[aria-invalid=true]')) validateField(event.target);
 });
-document.addEventListener('reset', event => {
-  event.target.querySelectorAll('.field-error').forEach(node => { node.textContent = ''; });
-  event.target.querySelectorAll('[aria-invalid]').forEach(node => node.removeAttribute('aria-invalid'));
-});
+document.addEventListener('reset', event => clearFieldErrors(event.target));
 window.addEventListener('offline', () => notice('You are offline. Displayed stock may be outdated. Reconnect before submitting changes.', true));
 window.addEventListener('online', () => { notice('Connection restored. Refreshing current records.'); load(state.view, true); });
 window.addEventListener('hashchange', route);
